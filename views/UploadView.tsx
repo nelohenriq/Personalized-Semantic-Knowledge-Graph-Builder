@@ -7,6 +7,8 @@ interface UploadViewProps {
     isLoading: boolean;
     statusMessage: string;
     error: string | null;
+    notice?: string | null;
+    onCancel?: () => void;
 }
 
 const SupportedFormat: React.FC<{ format: string; description: string }> = ({ format, description }) => (
@@ -20,7 +22,7 @@ const SupportedFormat: React.FC<{ format: string; description: string }> = ({ fo
 
 
 const UploadView: React.FC<UploadViewProps> = ({ 
-    onFileUpload, isLoading, statusMessage, error
+    onFileUpload, isLoading, statusMessage, error, notice, onCancel
 }) => {
     const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -102,7 +104,21 @@ const UploadView: React.FC<UploadViewProps> = ({
                 </div>
             </Card>
 
-            {isLoading && <p className="text-center mt-4 text-muted-foreground">{statusMessage}</p>}
+            {isLoading && (
+                <div className="text-center mt-4 space-y-3">
+                    <p className="text-muted-foreground">{statusMessage}</p>
+                    {onCancel && (
+                        <button
+                            type="button"
+                            onClick={onCancel}
+                            className="px-4 py-2 text-sm font-medium rounded-lg border border-border bg-secondary hover:bg-secondary/70 transition"
+                        >
+                            Cancel
+                        </button>
+                    )}
+                </div>
+            )}
+            {notice && <p className="text-center mt-4 text-amber-500">{notice}</p>}
             {error && <p className="text-center mt-4 text-destructive">{error}</p>}
         </div>
     );

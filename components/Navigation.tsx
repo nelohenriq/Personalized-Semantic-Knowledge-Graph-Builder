@@ -13,6 +13,8 @@ const TABS: { id: Tab; label: string }[] = [
     { id: 'search', label: 'Search' },
     { id: 'learningPaths', label: 'Learning Paths' },
     { id: 'insights', label: 'Insights' },
+    { id: 'textAnalysis', label: 'Text Analysis' },
+    { id: 'settings', label: 'Settings' },
 ];
 
 const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab }) => {

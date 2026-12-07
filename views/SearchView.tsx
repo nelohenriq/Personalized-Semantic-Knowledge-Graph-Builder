@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import Card from '../components/Card';
-import { GraphData, SearchResult, ApiProvider } from '../types';
+import { GraphData, SearchResult } from '../types';
+import type { AiSettings } from '../utils/settings';
 import { performSemanticSearch } from '../services/geminiService';
 import { performSemanticSearchOllama } from '../services/ollamaService';
 import { performSemanticSearchOpenRouter } from '../services/openrouterService';
@@ -12,18 +13,11 @@ import { RelationshipsIcon } from '../components/icons/RelationshipsIcon';
 
 interface SearchViewProps {
     graphData: GraphData;
-    apiProvider: ApiProvider;
-    zaiApiKey: string;
-    zaiModel: string;
-    geminiApiKey: string;
-    ollamaModel: string;
-    openrouterApiKey: string;
-    openrouterModel: string;
+    settings: AiSettings;
 }
 
-const SearchView: React.FC<SearchViewProps> = ({ 
-    graphData, apiProvider, zaiApiKey, zaiModel, geminiApiKey, ollamaModel, openrouterApiKey, openrouterModel 
-}) => {
+const SearchView: React.FC<SearchViewProps> = ({ graphData, settings }) => {
+    const { apiProvider, zaiApiKey, zaiModel, geminiApiKey, ollamaModel, openrouterApiKey, openrouterModel } = settings;
     const [query, setQuery] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -42,7 +36,7 @@ const SearchView: React.FC<SearchViewProps> = ({
         setSearchResult(null);
 
         try {
-            let result;
+            let result: SearchResult;
             switch (apiProvider) {
                 case 'zai':
                     if (!zaiApiKey) {

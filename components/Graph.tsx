@@ -17,9 +17,9 @@ const Graph: React.FC<GraphProps> = ({ graphData, onNodeClick, selectedNodeId, s
   const tooltipRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!svgRef.current || !svgRef.current.parentElement || !tooltipRef.current) return;
     const svgElement = svgRef.current;
-    const parentElement = svgElement.parentElement;
+    const parentElement = svgElement?.parentElement;
+    if (!svgElement || !parentElement || !tooltipRef.current) return;
     const tooltipElement = tooltipRef.current;
 
     const svg = d3.select(svgElement);
@@ -40,7 +40,7 @@ const Graph: React.FC<GraphProps> = ({ graphData, onNodeClick, selectedNodeId, s
 
       if (!simulationRef.current) {
         simulationRef.current = d3.forceSimulation<GraphNode, GraphLink>()
-          .force('link', d3.forceLink().id((d: any) => d.id).distance(100))
+          .force('link', d3.forceLink<GraphNode, GraphLink>().id(d => d.id).distance(100))
           .force('charge', d3.forceManyBody().strength(-300))
           .force('center', d3.forceCenter(width / 2, height / 2));
       }
@@ -65,7 +65,7 @@ const Graph: React.FC<GraphProps> = ({ graphData, onNodeClick, selectedNodeId, s
         .data(nodes, d => d.id)
         .join(enter => {
           const g = enter.append('g')
-            .call(drag(simulation) as any)
+            .call(drag(simulation))
             .on('mouseover', (event, d) => {
               tooltip.style('opacity', 1)
                      .html(`<strong class="text-foreground">${d.label}</strong><br/><span class="text-xs text-muted-foreground">${d.domain || 'Unknown'}</span>`);
@@ -200,25 +200,26 @@ const Graph: React.FC<GraphProps> = ({ graphData, onNodeClick, selectedNodeId, s
   }, [selectedNodeId, graphData.links, searchQuery, domainColors, colorScale]);
 
 
-  const drag = (simulation: d3.Simulation<GraphNode, any>) => {
-    function dragstarted(event: d3.D3DragEvent<any, any, any>, d: any) {
+  type DragEvt = d3.D3DragEvent<SVGGElement, GraphNode, GraphNode>;
+  const drag = (simulation: d3.Simulation<GraphNode, GraphLink>) => {
+    function dragstarted(event: DragEvt, d: GraphNode) {
       if (!event.active) simulation.alphaTarget(0.3).restart();
       d.fx = d.x;
       d.fy = d.y;
     }
 
-    function dragged(event: d3.D3DragEvent<any, any, any>, d: any) {
+    function dragged(event: DragEvt, d: GraphNode) {
       d.fx = event.x;
       d.fy = event.y;
     }
 
-    function dragended(event: d3.D3DragEvent<any, any, any>, d: any) {
+    function dragended(event: DragEvt, d: GraphNode) {
       if (!event.active) simulation.alphaTarget(0);
       d.fx = null;
       d.fy = null;
     }
 
-    return d3.drag()
+    return d3.drag<SVGGElement, GraphNode>()
       .on('start', dragstarted)
       .on('drag', dragged)
       .on('end', dragended);

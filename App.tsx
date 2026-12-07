@@ -1,90 +1,181 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Header from './components/Header';
 import Navigation from './components/Navigation';
 import OverviewView from './views/OverviewView';
 import UploadView from './views/UploadView';
-import KnowledgeGraphView from './views/KnowledgeGraphView';
-import SearchView from './views/SearchView';
 import LearningPathsView from './views/LearningPathsView';
 import InsightsView from './views/InsightsView';
-import { GraphData, GraphLink, ApiProvider } from './types';
-import { extractKnowledgeGraph } from './services/geminiService';
+import SettingsView from './views/SettingsView';
+import TextAnalysisView from './views/TextAnalysisView';
+import { GraphData, ApiProvider } from './types';
 import { extractKnowledgeGraphOllama } from './services/ollamaService';
 import { extractKnowledgeGraphOpenRouter } from './services/openrouterService';
 import { extractKnowledgeGraphZai } from './services/zaiService';
 import AIProviderModal from './components/AIProviderModal';
-import * as pdfjsLib from 'pdfjs-dist';
+import { linkKey } from './utils/graph';
+import { CHUNK_SIZE, CHUNK_OVERLAP } from './utils/chunking';
+import { Session, saveSession, loadSession, clearSession, exportSession } from './utils/persistence';
+import { AiSettings, loadSettings, saveSettings } from './utils/settings';
 
-// Configure PDF.js worker from a CDN. This is required for the library to work.
-// Using a specific version for the worker for stability.
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://aistudiocdn.com/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs`;
+// Heavy view (pulls in d3) is loaded on demand.
+const SearchView = lazy(() => import('./views/SearchView'));
+const KnowledgeGraphView = lazy(() => import('./views/KnowledgeGraphView'));
 
-export type Tab = 'overview' | 'upload' | 'graph' | 'search' | 'learningPaths' | 'insights';
+async function loadPdfjs() {
+  const [pdfjsLib, worker] = await Promise.all([
+    import('pdfjs-dist'),
+    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  ]);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = worker.default;
+  return pdfjsLib;
+}
 
-const CHUNK_SIZE = 32000;
-const CHUNK_OVERLAP = 1000;
+export type Tab = 'overview' | 'upload' | 'graph' | 'search' | 'learningPaths' | 'insights' | 'textAnalysis' | 'settings';
+
+/** Max chars of extracted text kept in memory per document (not persisted). */
+const MAX_STORED_TEXT = 200_000;
+
+const MAX_ATTEMPTS = 3;
+
+const PROVIDER_NAMES: Record<ApiProvider, string> = {
+  'zai': 'Z.ai',
+  'google-gemini': 'Google Gemini',
+  'openrouter': 'OpenRouter',
+  'ollama': 'Ollama',
+};
+
+const isAbortError = (e: unknown): boolean =>
+  (e instanceof DOMException || e instanceof Error) && e.name === 'AbortError';
+
+const isAuthError = (e: unknown): boolean =>
+  e instanceof Error && /authentication|api key|\b40[13]\b|unauthori[sz]ed|forbidden/i.test(e.message);
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+    const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+const splitIntoChunks = (text: string): string[] => {
+  const chunks: string[] = [];
+  const step = CHUNK_SIZE - CHUNK_OVERLAP;
+  for (let i = 0; i < text.length; i += step) {
+    chunks.push(text.substring(i, i + CHUNK_SIZE));
+    // Last chunk reached the end: another one would be pure overlap.
+    if (i + CHUNK_SIZE >= text.length) break;
+  }
+  return chunks;
+};
+
+const isTextFile = (file: File): boolean =>
+  file.type === 'text/plain' || file.type === 'text/markdown' || /\.(txt|md|markdown)$/i.test(file.name);
+
+const isPdfFile = (file: File): boolean =>
+  file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+
+/** Rebuild page text from pdf.js items, keeping line and paragraph breaks. */
+const pageItemsToText = (items: unknown[]): string => {
+  let out = '';
+  let lastY: number | null = null;
+  let lastHeight = 0;
+  for (const raw of items) {
+    const item = raw as { str?: string; hasEOL?: boolean; transform?: number[]; height?: number };
+    if (typeof item.str !== 'string') continue;
+    const y = item.transform?.[5];
+    if (lastY !== null && y !== undefined && out && !out.endsWith('\n')) {
+      const dy = Math.abs(y - lastY);
+      if (dy > Math.max(lastHeight, 1) * 0.5) out += dy > Math.max(lastHeight, 1) * 1.8 ? '\n\n' : '\n';
+      else if (!/\s$/.test(out) && !/^\s/.test(item.str) && item.str) out += ' ';
+    }
+    out += item.str;
+    if (item.hasEOL && !out.endsWith('\n')) out += '\n';
+    if (y !== undefined) lastY = y;
+    lastHeight = item.height || lastHeight;
+  }
+  return out.trim();
+};
 
 const App: React.FC = () => {
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [isProviderModalOpen, setIsProviderModalOpen] = useState(false);
 
   // Global state for graph data and processing
-  const [graphData, setGraphData] = useState<GraphData>({ nodes: [], links: [] });
+  // Restored once from localStorage via lazy initializers.
+  const [initialSession] = useState<Session | null>(loadSession);
+  const [graphData, setGraphData] = useState<GraphData>(() => initialSession?.graph ?? { nodes: [], links: [] });
+  const [documentNames, setDocumentNames] = useState<string[]>(() => initialSession?.documents ?? []);
+  const documentCount = documentNames.length;
+  const [knownIds, setKnownIds] = useState<Set<string>>(() => new Set(initialSession?.knownIds ?? []));
+  const [documentTexts, setDocumentTexts] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>("Upload documents to get started.");
-  
-  // AI Provider State
-  const [apiProvider, setApiProvider] = useState<ApiProvider>('zai');
-  const [zaiApiKey, setZaiApiKey] = useState<string>('');
-  const [zaiModel, setZaiModel] = useState<string>('glm-4.6');
-  const [geminiApiKey, setGeminiApiKey] = useState<string>('');
-  const [ollamaModel, setOllamaModel] = useState<string>('llama3');
-  const [openrouterApiKey, setOpenrouterApiKey] = useState<string>('');
-  const [openrouterModel, setOpenrouterModel] = useState<string>('google/gemma-2-9b-it:free');
+  const abortRef = useRef<AbortController | null>(null);
+
+  // AI provider settings (lazy-loaded from localStorage, persisted on change)
+  const [settings, setSettings] = useState<AiSettings>(loadSettings);
+  const updateSettings = useCallback((partial: Partial<AiSettings>) => {
+    setSettings(prev => ({ ...prev, ...partial }));
+  }, []);
+  useEffect(() => { saveSettings(settings); }, [settings]);
+
+  // Debounced autosave of graph, progress and document names. Skipped while extraction streams in.
+  useEffect(() => {
+    if (isLoading) return;
+    const t = setTimeout(() => {
+      if (graphData.nodes.length === 0 && knownIds.size === 0 && documentNames.length === 0) clearSession();
+      else saveSession({ version: 1, graph: graphData, knownIds: [...knownIds], documents: documentNames });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [graphData, knownIds, documentNames, isLoading]);
 
   useEffect(() => {
-    const storedTheme = localStorage.getItem('theme') as 'light' | 'dark' | null;
-    const initialTheme = storedTheme || 'light';
-    document.documentElement.classList.add(initialTheme);
-    if(initialTheme === 'dark') document.documentElement.classList.add('dark');
-    else document.documentElement.classList.remove('dark');
-    setTheme(initialTheme);
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try { localStorage.setItem('theme', theme); } catch { /* storage unavailable */ }
+  }, [theme]);
 
-    // Load API settings
-    setApiProvider(localStorage.getItem('apiProvider') as ApiProvider || 'zai');
-    setZaiApiKey(localStorage.getItem('zaiApiKey') || '');
-    setZaiModel(localStorage.getItem('zaiModel') || 'glm-4.6');
-    setGeminiApiKey(localStorage.getItem('geminiApiKey') || '');
-    setOllamaModel(localStorage.getItem('ollamaModel') || 'llama3');
-    setOpenrouterApiKey(localStorage.getItem('openrouterApiKey') || '');
-    setOpenrouterModel(localStorage.getItem('openrouterModel') || 'google/gemma-2-9b-it:free');
-  }, []);
+  const toggleTheme = () => setTheme(prev => (prev === 'light' ? 'dark' : 'light'));
 
-  useEffect(() => { localStorage.setItem('apiProvider', apiProvider); }, [apiProvider]);
-  useEffect(() => { localStorage.setItem('zaiApiKey', zaiApiKey); }, [zaiApiKey]);
-  useEffect(() => { localStorage.setItem('zaiModel', zaiModel); }, [zaiModel]);
-  useEffect(() => { localStorage.setItem('geminiApiKey', geminiApiKey); }, [geminiApiKey]);
-  useEffect(() => { localStorage.setItem('ollamaModel', ollamaModel); }, [ollamaModel]);
-  useEffect(() => { localStorage.setItem('openrouterApiKey', openrouterApiKey); }, [openrouterApiKey]);
-  useEffect(() => { localStorage.setItem('openrouterModel', openrouterModel); }, [openrouterModel]);
+  const handleCancel = () => abortRef.current?.abort();
 
-  const toggleTheme = () => {
-    setTheme(prevTheme => {
-      const newTheme = prevTheme === 'light' ? 'dark' : 'light';
-      if (newTheme === 'dark') {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-      localStorage.setItem('theme', newTheme);
-      return newTheme;
-    });
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const extractChunk = (chunk: string, signal: AbortSignal): Promise<GraphData> => {
+    const { apiProvider, zaiModel, zaiApiKey, geminiApiKey, ollamaModel, openrouterModel, openrouterApiKey } = settings;
+    switch (apiProvider) {
+      case 'zai': return extractKnowledgeGraphZai(chunk, zaiModel, zaiApiKey, signal);
+      case 'google-gemini': return import('./services/geminiService').then((m) => m.extractKnowledgeGraph(chunk, geminiApiKey, signal));
+      case 'ollama': return extractKnowledgeGraphOllama(chunk, ollamaModel, signal);
+      case 'openrouter': return extractKnowledgeGraphOpenRouter(chunk, openrouterModel, openrouterApiKey, signal);
+      default: throw new Error("Invalid API provider");
+    }
   };
-  
+
+  const extractWithRetry = async (chunk: string, signal: AbortSignal): Promise<GraphData> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await extractChunk(chunk, signal);
+      } catch (err) {
+        if (isAbortError(err) || signal.aborted) throw err;
+        if (isAuthError(err) || attempt >= MAX_ATTEMPTS) throw err;
+        await sleep(1000 * 2 ** (attempt - 1), signal);
+      }
+    }
+  };
+
   const handleFileUpload = async (file: File) => {
-    if (!file) return;
+    if (!file || isLoading) return;
+    const { apiProvider, zaiApiKey, openrouterApiKey, geminiApiKey } = settings;
     if (apiProvider === 'zai' && !zaiApiKey) {
       setError("Z.ai API Key is required. Please add it via the provider settings in the header.");
       setIsProviderModalOpen(true);
@@ -101,38 +192,59 @@ const App: React.FC = () => {
       return;
     }
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const { signal } = controller;
+
     setIsLoading(true);
     setError(null);
+    setNotice(null);
     setStatusMessage("Reading and preparing document...");
     setGraphData({ nodes: [], links: [] }); // Clear previous graph
+    setDocumentNames([]);
+    setKnownIds(new Set());
+    setDocumentTexts({});
 
-    let text = '';
+    let text: string;
     try {
-      if (file.type === 'application/pdf') {
+      if (isPdfFile(file)) {
         setStatusMessage("Extracting text from PDF...");
+        const pdfjsLib = await loadPdfjs();
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
         const numPages = pdf.numPages;
-        let fullText = '';
+        const pages: string[] = [];
+        let failedPages = 0;
         for (let i = 1; i <= numPages; i++) {
+          if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
           setStatusMessage(`Reading page ${i} of ${numPages}...`);
-          const page = await pdf.getPage(i);
-          const textContent = await page.getTextContent();
-          const pageText = textContent.items.map(item => ('str' in item ? item.str : '')).join(' ');
-          fullText += pageText + '\n\n'; // Add double newline between pages
+          try {
+            const page = await pdf.getPage(i);
+            const textContent = await page.getTextContent();
+            pages.push(pageItemsToText(textContent.items));
+          } catch (pageErr) {
+            failedPages++;
+            console.error(`Failed to read PDF page ${i}`, pageErr);
+          }
         }
-        text = fullText;
-      } else if (file.type === 'text/plain' || file.type === 'text/markdown') {
+        text = pages.filter(Boolean).join('\n\n');
+        if (failedPages > 0) setNotice(`${failedPages} of ${numPages} PDF pages could not be read and were skipped.`);
+      } else if (isTextFile(file)) {
         text = await file.text();
       } else {
-        throw new Error(`Unsupported file type: ${file.type}. Please upload a PDF, TXT, or MD file.`);
+        throw new Error(`Unsupported file type: ${file.type || file.name}. Please upload a PDF, TXT, or MD file.`);
       }
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An unknown error occurred while reading the file.';
-      setError(`Failed to read or parse the file. ${errorMessage}`);
+      if (isAbortError(err)) {
+        setNotice("Cancelled.");
+        setStatusMessage("Cancelled.");
+      } else {
+        const errorMessage = err instanceof Error ? err.message : 'An unknown error occurred while reading the file.';
+        setError(`Failed to read or parse the file. ${errorMessage}`);
+        setStatusMessage("Error reading file.");
+        console.error(err);
+      }
       setIsLoading(false);
-      setStatusMessage("Error reading file.");
-      console.error(err);
       return;
     }
 
@@ -143,65 +255,123 @@ const App: React.FC = () => {
       return;
     }
 
-    const chunks: string[] = [];
-    for (let i = 0; i < text.length; i += CHUNK_SIZE - CHUNK_OVERLAP) {
-      chunks.push(text.substring(i, i + CHUNK_SIZE));
-    }
-    
-    const providerNameMap: Record<ApiProvider, string> = {
-      'zai': 'Z.ai',
-      'google-gemini': 'Google Gemini',
-      'openrouter': 'OpenRouter',
-      'ollama': 'Ollama'
-    };
-    const providerName = providerNameMap[apiProvider];
+    const chunks = splitIntoChunks(text);
+    const providerName = PROVIDER_NAMES[apiProvider];
     setStatusMessage(`Document split into ${chunks.length} parts. Starting analysis with ${providerName}...`);
 
+    let failedChunks = 0;
+    let succeededChunks = 0;
+    let lastError = '';
+    let aborted = false;
     try {
       for (const [index, chunk] of chunks.entries()) {
+        if (signal.aborted) { aborted = true; break; }
         setStatusMessage(`Processing chunk ${index + 1} of ${chunks.length} with ${providerName}...`);
-        let newGraphData;
-        switch (apiProvider) {
-          case 'zai': newGraphData = await extractKnowledgeGraphZai(chunk, zaiModel, zaiApiKey); break;
-          case 'google-gemini': newGraphData = await extractKnowledgeGraph(chunk, geminiApiKey); break;
-          case 'ollama': newGraphData = await extractKnowledgeGraphOllama(chunk, ollamaModel); break;
-          case 'openrouter': newGraphData = await extractKnowledgeGraphOpenRouter(chunk, openrouterModel, openrouterApiKey); break;
-          default: throw new Error("Invalid API provider");
+        let newGraphData: GraphData;
+        try {
+          newGraphData = await extractWithRetry(chunk, signal);
+        } catch (err) {
+          if (isAbortError(err) || signal.aborted) { aborted = true; break; }
+          failedChunks++;
+          lastError = err instanceof Error ? err.message : 'An unknown error occurred';
+          if (isAuthError(err)) {
+            // Same credentials fail for every remaining chunk.
+            failedChunks += chunks.length - index - 1;
+            break;
+          }
+          continue;
         }
+        succeededChunks++;
         setGraphData(prev => {
           const existingNodeIds = new Set(prev.nodes.map(n => n.id));
-          const newNodes = newGraphData.nodes.filter(n => !existingNodeIds.has(n.id));
-          const getLinkId = (l: GraphLink) => `${typeof l.source === 'object' ? l.source.id : l.source}-${typeof l.target === 'object' ? l.target.id : l.target}`;
-          const existingLinkIds = new Set(prev.links.map(getLinkId));
-          const newLinks = newGraphData.links.filter(l => !existingLinkIds.has(getLinkId(l)));
+          const newNodes: GraphData['nodes'] = [];
+          for (const n of newGraphData.nodes) {
+            if (!existingNodeIds.has(n.id)) { existingNodeIds.add(n.id); newNodes.push(n); }
+          }
+          const existingLinkKeys = new Set(prev.links.map(linkKey));
+          const newLinks: GraphData['links'] = [];
+          for (const l of newGraphData.links) {
+            const k = linkKey(l);
+            if (!existingLinkKeys.has(k)) { existingLinkKeys.add(k); newLinks.push(l); }
+          }
           return { nodes: [...prev.nodes, ...newNodes], links: [...prev.links, ...newLinks] };
         });
       }
-      setStatusMessage("Graph successfully built. View it in the 'Knowledge Graph' tab.");
-      setActiveTab('graph');
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An unknown error occurred';
-      setError(`Failed to extract knowledge graph. ${errorMessage}`);
-      setStatusMessage("An error occurred during processing.");
+
+      if (succeededChunks > 0) {
+        setDocumentNames([file.name]);
+        setDocumentTexts({ [file.name]: text.slice(0, MAX_STORED_TEXT) });
+      }
+      if (aborted) {
+        setNotice(`Cancelled after ${succeededChunks} of ${chunks.length} chunks. Partial graph kept.`);
+        setStatusMessage("Processing cancelled.");
+        if (succeededChunks > 0) setActiveTab('graph');
+      } else if (failedChunks > 0) {
+        setError(`Failed to process ${failedChunks} of ${chunks.length} chunks. ${lastError}`);
+        setStatusMessage(succeededChunks > 0 ? "Graph built with errors. Partial results kept." : "An error occurred during processing.");
+        if (succeededChunks > 0) setActiveTab('graph');
+      } else {
+        setStatusMessage("Graph successfully built. View it in the 'Knowledge Graph' tab.");
+        setActiveTab('graph');
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setIsLoading(false);
     }
   };
 
   const handleClearGraph = () => {
     setGraphData({ nodes: [], links: [] });
+    setDocumentNames([]);
+    setKnownIds(new Set());
+    setDocumentTexts({});
     setStatusMessage("Graph cleared. Upload a new document to begin.");
   };
   
+  const handleExport = () => {
+    const json = exportSession({ version: 1, graph: graphData, knownIds: [...knownIds], documents: documentNames });
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'knowledge-graph.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = (session: Session, mode: 'replace' | 'merge') => {
+    if (mode === 'replace') {
+      setGraphData(session.graph);
+      setKnownIds(new Set(session.knownIds));
+      setDocumentNames(session.documents);
+      setDocumentTexts({});
+      return;
+    }
+    setGraphData(prev => {
+      const ids = new Set(prev.nodes.map(n => n.id));
+      const keys = new Set(prev.links.map(linkKey));
+      return {
+        nodes: [...prev.nodes, ...session.graph.nodes.filter(n => !ids.has(n.id))],
+        links: [...prev.links, ...session.graph.links.filter(l => !keys.has(linkKey(l)))],
+      };
+    });
+    setKnownIds(prev => new Set([...prev, ...session.knownIds]));
+    setDocumentNames(prev => [...new Set([...prev, ...session.documents])]);
+  };
+
+  const handleClearSaved = () => {
+    clearSession();
+    handleClearGraph();
+  };
+
   const stats = useMemo(() => {
     const domains = new Set(graphData.nodes.map(n => n.domain).filter(Boolean));
     return {
       concepts: graphData.nodes.length,
       relationships: graphData.links.length,
       domains: domains.size,
-      documents: graphData.nodes.length > 0 ? 1 : 0, // Simplified for now
+      documents: documentCount,
     };
-  }, [graphData]);
+  }, [graphData, documentCount]);
 
 
   const renderActiveView = () => {
@@ -214,6 +384,8 @@ const App: React.FC = () => {
             isLoading={isLoading} 
             statusMessage={statusMessage} 
             error={error}
+            notice={notice}
+            onCancel={handleCancel}
         />;
       case 'graph':
         return <KnowledgeGraphView 
@@ -224,20 +396,15 @@ const App: React.FC = () => {
           onClearGraph={handleClearGraph}
         />;
       case 'search':
-        return <SearchView 
-          graphData={graphData} 
-          apiProvider={apiProvider} 
-          zaiApiKey={zaiApiKey}
-          zaiModel={zaiModel}
-          geminiApiKey={geminiApiKey}
-          ollamaModel={ollamaModel} 
-          openrouterApiKey={openrouterApiKey} 
-          openrouterModel={openrouterModel} 
-        />;
+        return <SearchView graphData={graphData} settings={settings} />;
       case 'learningPaths':
-        return <LearningPathsView />;
+        return <LearningPathsView graph={graphData} knownIds={knownIds} onKnownChange={setKnownIds} />;
       case 'insights':
-        return <InsightsView stats={stats} />;
+        return <InsightsView stats={stats} graph={graphData} knownIds={knownIds} />;
+      case 'textAnalysis':
+        return <TextAnalysisView documents={documentTexts} graph={graphData} />;
+      case 'settings':
+        return <SettingsView onExport={handleExport} onImport={handleImport} onClearSaved={handleClearSaved} />;
       default:
         return <OverviewView stats={stats} />;
     }
@@ -248,25 +415,22 @@ const App: React.FC = () => {
       <Header 
         theme={theme} 
         toggleTheme={toggleTheme} 
-        apiProvider={apiProvider}
+        apiProvider={settings.apiProvider}
         onOpenProviderModal={() => setIsProviderModalOpen(true)}
       />
       <div className='border-b border-border'>
         <Navigation activeTab={activeTab} setActiveTab={setActiveTab} />
       </div>
       <main className="flex-1 overflow-auto p-4 sm:p-8 bg-muted/30">
-        {renderActiveView()}
+        <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading...</div>}>
+          {renderActiveView()}
+        </Suspense>
       </main>
       <AIProviderModal 
         isOpen={isProviderModalOpen}
         onClose={() => setIsProviderModalOpen(false)}
-        apiProvider={apiProvider} onApiProviderChange={setApiProvider}
-        zaiApiKey={zaiApiKey} onZaiApiKeyChange={setZaiApiKey}
-        zaiModel={zaiModel} onZaiModelChange={setZaiModel}
-        geminiApiKey={geminiApiKey} onGeminiApiKeyChange={setGeminiApiKey}
-        ollamaModel={ollamaModel} onOllamaModelChange={setOllamaModel}
-        openrouterApiKey={openrouterApiKey} onOpenrouterApiKeyChange={setOpenrouterApiKey}
-        openrouterModel={openrouterModel} onOpenrouterModelChange={setOpenrouterModel}
+        settings={settings}
+        onChange={updateSettings}
       />
     </div>
   );

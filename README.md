@@ -6,7 +6,7 @@ This application is a sophisticated, AI-powered tool designed to analyze documen
 
 ## ✨ Core Features
 
--   **📄 Document Upload & Parsing:** Supports PDF, TXT, and Markdown files. All parsing happens locally in your browser for complete privacy.
+-   **📄 Document Upload & Parsing:** Supports PDF, TXT, and Markdown files. Files are parsed locally in your browser.
 -   **🧠 AI-Powered Knowledge Extraction:** Intelligently chunks large documents and uses your chosen AI provider to extract concepts, definitions, domains, and relationships.
 -   **🎨 Interactive Graph Visualization:** A dynamic, force-directed graph powered by D3.js. Pan, zoom, drag nodes, and explore your knowledge visually.
 -   **🔌 Multi-Provider AI Support:** You're in control. Seamlessly switch between local and cloud AI models:
@@ -19,7 +19,7 @@ This application is a sophisticated, AI-powered tool designed to analyze documen
     -   Filter the graph by relationship confidence scores.
     -   Instantly search and highlight specific nodes.
     -   Customize node colors by domain for better visual organization.
--   **🔒 Privacy-First Architecture:** Your documents and generated graphs are processed and stored in your browser. No data is sent to a server unless you explicitly configure a cloud-based AI provider.
+-   **🔒 Privacy-First Architecture:** Documents are processed in your browser and graphs are stored there. With cloud providers (Z.ai, Gemini, OpenRouter), document text is sent to that provider for extraction. Only Ollama keeps all data local.
 -   **🌓 Light & Dark Modes:** A beautiful, responsive UI that adapts to your system theme.
 
 ## 🛠️ Tech Stack
@@ -38,7 +38,7 @@ This project is built with a modern, performant, and type-safe technology stack.
 
 -   Click the **Settings** button in the header to open the AI Provider modal.
 -   Choose your preferred provider.
--   **For Cloud Providers (Z.ai, Gemini, OpenRouter):** Enter your API key. It will be saved securely in your browser's local storage.
+-   **For Cloud Providers (Z.ai, Gemini, OpenRouter):** Enter your API key. It is stored in your browser's localStorage in plaintext (not encrypted), so avoid shared machines.
 -   **For Ollama (Local):** Ensure your Ollama server is running. The application will automatically detect and list your available models.
 
 ### 2. Upload a Document
@@ -72,8 +72,8 @@ Interested in contributing or running the project locally? Follow these steps.
 
 1.  **Clone the repository:**
     ```bash
-    git clone https://github.com/your-username/knowledge-graph-builder.git
-    cd knowledge-graph-builder
+    git clone https://github.com/your-username/personalized-semantic-knowledge-graph-builder.git
+    cd personalized-semantic-knowledge-graph-builder
     ```
 
 2.  **Install dependencies:**
@@ -86,7 +86,7 @@ Interested in contributing or running the project locally? Follow these steps.
     pnpm dev
     ```
 
-4.  Open your browser and navigate to `http://localhost:5173` (or the port specified in your terminal).
+4.  Open your browser and navigate to `http://localhost:3000` (or the port shown in your terminal).
 
 ## 🗺️ Future Roadmap
 

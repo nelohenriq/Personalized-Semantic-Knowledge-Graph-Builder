@@ -1,6 +1,5 @@
 import { SimulationNodeDatum, SimulationLinkDatum } from 'd3-force';
 
-// Fix: Add explicit properties to GraphNode that are provided by d3 simulation.
 export interface GraphNode extends SimulationNodeDatum {
   id: string;
   label: string;
@@ -11,8 +10,7 @@ export interface GraphNode extends SimulationNodeDatum {
   y?: number;
 }
 
-// Fix: Add explicit source and target properties to GraphLink.
-export interface GraphLink extends SimulationNodeDatum<GraphNode> {
+export interface GraphLink extends SimulationLinkDatum<GraphNode> {
   source: string | GraphNode;
   target: string | GraphNode;
   label: string;

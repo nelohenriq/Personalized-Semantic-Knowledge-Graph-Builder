@@ -7,6 +7,7 @@ import { OpenRouterIcon } from './icons/OpenRouterIcon';
 import { OllamaIcon } from './icons/OllamaIcon';
 import { getOllamaModels } from '../services/ollamaService';
 import { RefreshIcon } from './icons/RefreshIcon';
+import type { AiSettings } from '../utils/settings';
 
 const openRouterFreeModels = [ 'google/gemma-2-9b-it:free', 'deepseek/deepseek-chat-v3.1:free', 'tngtech/deepseek-r1t2-chimera:free', 'z-ai/glm-4.5-air:free', 'deepseek/deepseek-r1-0528:free', 'deepseek/deepseek-chat-v3-0324:free', 'tngtech/deepseek-r1t-chimera:free', 'qwen/qwen3-coder:free', 'deepseek/deepseek-r1:free', 'microsoft/mai-ds-r1:free', 'qwen/qwen3-235b-a22b:free', 'google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct:free', 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free', 'deepseek/deepseek-r1-distill-llama-70b:free', 'mistralai/mistral-small-3.2-24b-instruct:free', 'qwen/qwen2.5-vl-72b-instruct:free', 'deepseek/deepseek-r1-0528-qwen3-8b:free', 'openai/gpt-oss-20b:free', 'mistralai/mistral-nemo:free', 'nvidia/nemotron-nano-9b-v2:free', 'qwen/qwen3-14b:free', 'qwen/qwen3-30b-a3b:free', 'google/gemma-3-27b-it:free', 'mistralai/mistral-small-3.1-24b-instruct:free', 'meta-llama/llama-4-maverick:free', 'moonshotai/kimi-dev-72b:free', 'meituan/longcat-flash-chat:free', 'mistralai/mistral-7b-instruct:free', 'qwen/qwen-2.5-coder-32b-instruct:free', 'qwen/qwen-2.5-72b-instruct:free', 'agentica-org/deepcoder-14b-preview:free', 'alibaba/tongyi-deepresearch-30b-a3b:free', 'qwen/qwen3-4b:free', 'meta-llama/llama-4-scout:free', 'shisa-ai/shisa-v2-llama3.3-70b:free', 'qwen/qwen3-8b:free', 'mistralai/devstral-small-2505:free', 'cognitivecomputations/dolphin3.0-mistral-24b:free', 'qwen/qwen2.5-vl-32b-instruct:free', 'moonshotai/kimi-k2:free', 'nousresearch/deephermes-3-llama-3-8b-preview:free', 'meta-llama/llama-3.3-8b-instruct:free', 'moonshotai/kimi-vl-a3b-thinking:free', 'mistralai/mistral-small-24b-instruct-2501:free', 'tencent/hunyuan-a13b-instruct:free', 'google/gemma-3-12b-it:free', 'meta-llama/llama-3.2-3b-instruct:free', 'cognitivecomputations/dolphin3.0-r1-mistral-24b:free', 'arliai/qwq-32b-arliai-rpr-v1:free', 'google/gemma-3n-e2b-it:free', 'google/gemma-3n-e4b-it:free', 'google/gemma-3-4b-it:free'];
 
@@ -28,20 +29,8 @@ const PROVIDERS: ProviderOption[] = [
 interface AIProviderModalProps {
   isOpen: boolean;
   onClose: () => void;
-  apiProvider: ApiProvider;
-  onApiProviderChange: (provider: ApiProvider) => void;
-  zaiApiKey: string;
-  onZaiApiKeyChange: (key: string) => void;
-  zaiModel: string;
-  onZaiModelChange: (model: string) => void;
-  geminiApiKey: string;
-  onGeminiApiKeyChange: (key: string) => void;
-  ollamaModel: string;
-  onOllamaModelChange: (model: string) => void;
-  openrouterApiKey: string;
-  onOpenrouterApiKeyChange: (key: string) => void;
-  openrouterModel: string;
-  onOpenrouterModelChange: (model: string) => void;
+  settings: AiSettings;
+  onChange: (partial: Partial<AiSettings>) => void;
 }
 
 const ProviderCard: React.FC<{ provider: ProviderOption; isActive: boolean; onClick: () => void }> = ({ provider, isActive, onClick }) => {
@@ -63,19 +52,14 @@ const ProviderCard: React.FC<{ provider: ProviderOption; isActive: boolean; onCl
 };
 
 
-const AIProviderModal: React.FC<AIProviderModalProps> = ({
-    isOpen, onClose, apiProvider, onApiProviderChange,
-    zaiApiKey, onZaiApiKeyChange, zaiModel, onZaiModelChange,
-    geminiApiKey, onGeminiApiKeyChange,
-    ollamaModel, onOllamaModelChange, openrouterApiKey, onOpenrouterApiKeyChange,
-    openrouterModel, onOpenrouterModelChange
-}) => {
+const AIProviderModal: React.FC<AIProviderModalProps> = ({ isOpen, onClose, settings, onChange }) => {
+    const { apiProvider, zaiApiKey, zaiModel, geminiApiKey, ollamaModel, openrouterApiKey, openrouterModel } = settings;
     const [ollamaModels, setOllamaModels] = useState<string[]>([]);
     const [ollamaStatus, setOllamaStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
     const [ollamaError, setOllamaError] = useState<string | null>(null);
 
     const providersWithStatus = React.useMemo(() => {
-        return PROVIDERS.map(p => {
+        return PROVIDERS.map((p): ProviderOption => {
             if (p.id === 'zai') {
                 return { ...p, status: zaiApiKey ? 'ready' : 'key_required' };
             }
@@ -98,7 +82,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                 setOllamaModels(models);
                 setOllamaStatus('success');
                 if (!models.includes(ollamaModel)) {
-                    onOllamaModelChange(models[0]);
+                    onChange({ ollamaModel: models[0] });
                 }
             } else {
                  setOllamaStatus('error');
@@ -124,7 +108,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
     if (!isOpen) return null;
 
     const handleProviderClick = (providerId: ApiProvider) => {
-        onApiProviderChange(providerId);
+        onChange({ apiProvider: providerId });
     };
     
     const currentConfig = {
@@ -184,7 +168,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                                         type="password"
                                         id="zai-apikey"
                                         value={zaiApiKey}
-                                        onChange={e => onZaiApiKeyChange(e.target.value)}
+                                        onChange={e => onChange({ zaiApiKey: e.target.value })}
                                         className="w-full px-3 py-2 bg-secondary border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring transition"
                                         placeholder="Enter your Z.ai API Key"
                                     />
@@ -196,7 +180,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                                         type="text"
                                         id="zai-model"
                                         value={zaiModel}
-                                        onChange={e => onZaiModelChange(e.target.value)}
+                                        onChange={e => onChange({ zaiModel: e.target.value })}
                                         className="w-full px-3 py-2 bg-secondary border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring transition"
                                         placeholder="e.g., glm-4.6"
                                     />
@@ -210,7 +194,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                                     type="password"
                                     id="gemini-apikey"
                                     value={geminiApiKey}
-                                    onChange={e => onGeminiApiKeyChange(e.target.value)}
+                                    onChange={e => onChange({ geminiApiKey: e.target.value })}
                                     className="w-full px-3 py-2 bg-secondary border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring transition"
                                     placeholder="Enter your Gemini API Key"
                                 />
@@ -233,7 +217,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                                 <select
                                     id="ollama-model"
                                     value={ollamaModel}
-                                    onChange={e => onOllamaModelChange(e.target.value)}
+                                    onChange={e => onChange({ ollamaModel: e.target.value })}
                                     className="w-full px-3 py-2 bg-secondary border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring transition"
                                     disabled={ollamaStatus !== 'success' || ollamaModels.length === 0}
                                 >
@@ -256,7 +240,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                                         type="password"
                                         id="openrouter-apikey"
                                         value={openrouterApiKey}
-                                        onChange={e => onOpenrouterApiKeyChange(e.target.value)}
+                                        onChange={e => onChange({ openrouterApiKey: e.target.value })}
                                         className="w-full px-3 py-2 bg-secondary border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring transition"
                                         placeholder="sk-or-..."
                                     />
@@ -267,7 +251,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({
                                      <select 
                                         id="openrouter-model" 
                                         value={openrouterModel} 
-                                        onChange={e => onOpenrouterModelChange(e.target.value)}
+                                        onChange={e => onChange({ openrouterModel: e.target.value })}
                                         className="w-full px-3 py-2 bg-secondary border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring transition"
                                     >
                                         {openRouterFreeModels.map(model => (

@@ -1,5 +1,20 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { GraphData, GraphLink, SearchResult, GraphNode } from '../types';
+import { GraphData, SearchResult } from '../types';
+import { isAbortError, parseModelJson, REQUEST_TIMEOUT_MS } from './http';
+import { buildExtractionPrompt, buildSearchPrompt } from './prompts';
+import { resolveSearchResult, validateGraphData, validateSearchResponse } from './validate';
+
+const GEMINI_MODEL = "gemini-2.5-flash";
+
+const clients = new Map<string, GoogleGenAI>();
+function getClient(apiKey: string): GoogleGenAI {
+  let client = clients.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({ apiKey });
+    clients.set(apiKey, client);
+  }
+  return client;
+}
 
 const responseSchema = {
   type: Type.OBJECT,
@@ -65,134 +80,109 @@ const searchResponseSchema = {
     required: ["answer", "relevant_nodes", "relevant_links"]
 };
 
-/**
- * Parses known Gemini API errors into user-friendly messages.
- * @param error The error object caught from the API call.
- * @param context A string describing the operation that failed (e.g., 'knowledge graph extraction').
- * @returns An Error object with a user-friendly message.
- */
-function handleGeminiError(error: unknown, context: string): Error {
-    console.error(`Error calling Gemini API during ${context}:`, error);
-
-    if (error instanceof Error) {
-        const message = error.message.toLowerCase();
-        if (message.includes('429') || message.includes('resource_exhausted') || message.includes('quota')) {
-            return new Error("You exceeded your Google Gemini API quota. Please check your plan and billing details, or wait and try again.");
-        }
-        if (message.includes('400') && message.includes('api key not valid')) {
-            return new Error("Authentication error: The provided Google Gemini API Key is invalid.");
-        }
-    }
-
-    return new Error(`Failed to ${context} with the Gemini API.`);
+function errorStatus(error: unknown): { status?: number; code?: number | string; text: string } {
+  const e = error as { status?: unknown; code?: unknown; message?: unknown } | null;
+  const status = typeof e?.status === 'number' ? e.status : undefined;
+  const code = typeof e?.code === 'number' || typeof e?.code === 'string' ? e.code : undefined;
+  const text = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return { status, code, text };
 }
 
+/** Map known Gemini API errors to one clear message. AbortError passes through. */
+function handleGeminiError(error: unknown, action: string): Error {
+  if (isAbortError(error)) return error as Error;
+  console.error(`Error calling Gemini API to ${action}:`, error);
 
-export async function extractKnowledgeGraph(text: string, apiKey: string): Promise<GraphData> {
-    const prompt = `
-    Analyze the following text and extract key concepts, entities, and their relationships to build a semantic knowledge graph.
-    Identify the main topics and the connections between them. For each concept, provide a domain, a brief definition, and a snippet from the source text.
-    For each relationship, provide a descriptive label and a confidence score.
-    Ensure that the 'source' and 'target' fields in the links correctly reference the 'id' fields of the nodes. Do not create links to or from non-existent node IDs.
+  const { status, code, text } = errorStatus(error);
+  const numeric = status ?? (typeof code === 'number' ? code : undefined);
 
-    Text to analyze:
-    ---
-    ${text}
-    ---
-    `;
-
-    if (!apiKey) {
-      throw new Error("Google Gemini API Key is required.");
-    }
-
-    try {
-        const client = new GoogleGenAI({ apiKey });
-
-        const response = await client.models.generateContent({
-            model: "gemini-2.5-flash",
-            contents: prompt,
-            config: {
-                responseMimeType: "application/json",
-                responseSchema: responseSchema,
-            },
-        });
-        
-        const jsonText = response.text.trim();
-        const parsedData = JSON.parse(jsonText) as GraphData;
-
-        // Data validation and filtering
-        const nodeIds = new Set(parsedData.nodes.map(node => node.id));
-        const validLinks = parsedData.links.filter(link => 
-          nodeIds.has(link.source as string) && nodeIds.has(link.target as string)
-        );
-
-        return { nodes: parsedData.nodes, links: validLinks };
-
-    } catch (error) {
-        throw handleGeminiError(error, "generate knowledge graph");
-    }
+  if (numeric === 429 || code === 'RESOURCE_EXHAUSTED' || text.includes('resource_exhausted') || text.includes('quota')) {
+    return new Error(
+      'You exceeded your Google Gemini API quota. Check your plan and billing details, or wait and try again.',
+      { cause: error }
+    );
+  }
+  if (
+    numeric === 401 ||
+    numeric === 403 ||
+    text.includes('api key not valid') ||
+    text.includes('api_key_invalid') ||
+    text.includes('permission_denied')
+  ) {
+    return new Error('Authentication error: the Google Gemini API key is invalid or lacks permission.', { cause: error });
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  return new Error(`Failed to ${action} with Gemini: ${detail}`, { cause: error });
 }
 
+async function callGemini(
+  prompt: string,
+  schema: object,
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<unknown> {
+  if (!apiKey) throw new Error('Google Gemini API Key is required.');
 
-export async function performSemanticSearch(query: string, graphData: GraphData, apiKey: string): Promise<SearchResult> {
-    const prompt = `
-    You are an intelligent assistant for a knowledge graph application. Your task is to answer questions based *only* on the provided knowledge graph data.
-    
-    Here is the knowledge graph data, in JSON format:
-    ---
-    ${JSON.stringify(graphData, null, 2)}
-    ---
-    
-    Here is the user's question:
-    ---
-    ${query}
-    ---
-    
-    Please perform the following steps:
-    1.  Analyze the user's question.
-    2.  Examine the provided knowledge graph to find the answer.
-    3.  Formulate a concise, natural language answer.
-    4.  Identify the specific nodes and links from the graph data that are most relevant to your answer.
-    5.  Return your findings in the specified JSON format.
-    `;
+  // Combine caller signal with timeout.
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
 
-    if (!apiKey) {
-      throw new Error("Google Gemini API Key is required.");
+  try {
+    const response = await getClient(apiKey).models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: schema,
+        abortSignal: controller.signal,
+      },
+    });
+    const text = response.text;
+    if (typeof text !== 'string' || !text.trim()) {
+      throw new Error('Gemini returned an empty response.');
     }
-
-    try {
-        const client = new GoogleGenAI({ apiKey });
-
-        const response = await client.models.generateContent({
-            model: "gemini-2.5-flash",
-            contents: prompt,
-            config: {
-                responseMimeType: "application/json",
-                responseSchema: searchResponseSchema,
-            },
-        });
-        
-        const jsonText = response.text.trim();
-        const parsedData = JSON.parse(jsonText);
-
-        const nodeMap = new Map(graphData.nodes.map(n => [n.id, n]));
-        const linkMap = new Map(graphData.links.map(l => [`${l.source as string}-${l.target as string}`, l]));
-
-        const relevantNodes = parsedData.relevant_nodes
-            .map((id: string) => nodeMap.get(id))
-            .filter((n: GraphNode | undefined): n is GraphNode => n !== undefined);
-        
-        const relevantLinks = parsedData.relevant_links
-            .map((link: {source: string, target: string}) => linkMap.get(`${link.source}-${link.target}`))
-            .filter((l: GraphLink | undefined): l is GraphLink => l !== undefined);
-            
-        return {
-            answer: parsedData.answer,
-            relevantNodes,
-            relevantLinks
-        };
-
-    } catch (error) {
-        throw handleGeminiError(error, "perform semantic search");
+    return parseModelJson(text);
+  } catch (error) {
+    if (timedOut && !signal?.aborted) {
+      throw new Error(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s.`, { cause: error });
     }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function extractKnowledgeGraph(
+  text: string,
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<GraphData> {
+  try {
+    const parsed = await callGemini(buildExtractionPrompt(text), responseSchema, apiKey, signal);
+    return validateGraphData(parsed);
+  } catch (error) {
+    throw handleGeminiError(error, 'generate knowledge graph');
+  }
+}
+
+export async function performSemanticSearch(
+  query: string,
+  graphData: GraphData,
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<SearchResult> {
+  try {
+    const parsed = await callGemini(buildSearchPrompt(query, graphData), searchResponseSchema, apiKey, signal);
+    return resolveSearchResult(validateSearchResponse(parsed), graphData);
+  } catch (error) {
+    throw handleGeminiError(error, 'perform semantic search');
+  }
 }
