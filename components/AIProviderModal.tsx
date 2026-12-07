@@ -16,14 +16,14 @@ interface ProviderOption {
   name: string;
   description: string;
   icon: React.FC<React.SVGProps<SVGSVGElement>>;
-  status: 'ready' | 'key_required' | 'local';
+  status: 'ready' | 'key_required' | 'local' | 'checking' | 'unavailable';
 }
 
 const PROVIDERS: ProviderOption[] = [
   { id: 'zai', name: 'Z.ai', description: 'Powerful models like GLM from Zhipu AI', icon: ZaiIcon, status: 'key_required' },
   { id: 'google-gemini', name: 'Google Gemini', description: "Google's powerful AI model", icon: GeminiIcon, status: 'key_required' },
   { id: 'openrouter', name: 'OpenRouter', description: 'Access to multiple AI models including free options', icon: OpenRouterIcon, status: 'key_required' },
-  { id: 'ollama', name: 'Ollama (Local)', description: 'Run AI models locally - fetches available models', icon: OllamaIcon, status: 'ready' }
+  { id: 'ollama', name: 'Ollama (Local)', description: 'Run AI models locally - fetches available models', icon: OllamaIcon, status: 'checking' }
 ];
 
 interface AIProviderModalProps {
@@ -47,6 +47,8 @@ const ProviderCard: React.FC<{ provider: ProviderOption; isActive: boolean; onCl
             <p className="text-xs text-muted-foreground mb-3">{provider.description}</p>
             {provider.status === 'ready' && <div className="text-xs font-medium text-green-500">Ready to Use</div>}
             {provider.status === 'key_required' && <div className="text-xs font-medium text-amber-500">API Key Required</div>}
+            {provider.status === 'checking' && <div className="text-xs font-medium text-muted-foreground">Checking...</div>}
+            {provider.status === 'unavailable' && <div className="text-xs font-medium text-destructive">Not detected</div>}
         </div>
     );
 };
@@ -69,9 +71,14 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({ isOpen, onClose, sett
             if (p.id === 'openrouter') {
                 return { ...p, status: openrouterApiKey ? 'ready' : 'key_required' };
             }
+            if (p.id === 'ollama') {
+                // Only "ready" once the local server actually answered with at least one model.
+                const status = ollamaStatus === 'success' ? 'ready' : ollamaStatus === 'error' ? 'unavailable' : 'checking';
+                return { ...p, status };
+            }
             return p;
         });
-    }, [zaiApiKey, geminiApiKey, openrouterApiKey]);
+    }, [zaiApiKey, geminiApiKey, openrouterApiKey, ollamaStatus]);
 
     const fetchAndSetOllamaModels = async () => {
         setOllamaStatus('loading');
@@ -81,7 +88,7 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({ isOpen, onClose, sett
             if (models.length > 0) {
                 setOllamaModels(models);
                 setOllamaStatus('success');
-                if (!models.includes(ollamaModel)) {
+                if (apiProvider === 'ollama' && !models.includes(ollamaModel)) {
                     onChange({ ollamaModel: models[0] });
                 }
             } else {
@@ -96,10 +103,12 @@ const AIProviderModal: React.FC<AIProviderModalProps> = ({ isOpen, onClose, sett
     };
     
     React.useEffect(() => {
-        if (isOpen && apiProvider === 'ollama' && ollamaStatus === 'idle') {
+        // Probe the local server whenever the modal opens, whichever provider is active,
+        // so the Ollama card reflects reality instead of a hardcoded "ready".
+        if (isOpen && ollamaStatus === 'idle') {
             fetchAndSetOllamaModels();
         }
-        if (!isOpen || apiProvider !== 'ollama') {
+        if (!isOpen) {
             setOllamaStatus('idle');
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -4,7 +4,9 @@ import { isAbortError, parseModelJson, REQUEST_TIMEOUT_MS } from './http';
 import { buildExtractionPrompt, buildSearchPrompt } from './prompts';
 import { resolveSearchResult, validateGraphData, validateSearchResponse } from './validate';
 
-const GEMINI_MODEL = "gemini-2.5-flash";
+// Older models (2.5 flash / flash-lite) are "no longer available to new users", and the
+// gemini-flash-latest alias / gemini-3.5-flash hung without answering when tested (2026-12-07).
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 const clients = new Map<string, GoogleGenAI>();
 function getClient(apiKey: string): GoogleGenAI {

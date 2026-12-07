@@ -12,7 +12,7 @@ This application is a sophisticated, AI-powered tool designed to analyze documen
 -   **🔌 Multi-Provider AI Support:** You're in control. Seamlessly switch between local and cloud AI models:
     -   **Ollama:** Run powerful models like Llama 3 locally for maximum privacy.
     -   **Z.ai:** Access cutting-edge models like GLM.
-    -   **Google Gemini:** Leverage Google's powerful `gemini-2.5-flash` model.
+    -   **Google Gemini:** Leverage Google's powerful `gemini-3.5-flash-lite` model.
     -   **OpenRouter:** Connect to a wide range of models, including many free-tier options.
 -   **🔍 Semantic Search:** Ask natural language questions about your documents (e.g., "What is the relationship between quantum mechanics and general relativity?") and get AI-powered answers based on the graph's context.
 -   **⚙️ Powerful Filtering & Customization:**
