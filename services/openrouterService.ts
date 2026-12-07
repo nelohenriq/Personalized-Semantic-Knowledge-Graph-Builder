@@ -1,5 +1,5 @@
 import { GraphData, SearchResult } from '../types';
-import { fetchWithTimeout, parseModelJson, toServiceError } from './http';
+import { fetchText, parseModelJson, toServiceError } from './http';
 import { buildExtractionPrompt, buildSearchPrompt } from './prompts';
 import { resolveSearchResult, validateGraphData, validateSearchResponse } from './validate';
 
@@ -12,7 +12,7 @@ interface OpenRouterBody {
 }
 
 async function callOpenRouter(prompt: string, model: string, apiKey: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetchWithTimeout(
+  const response = await fetchText(
     OPENROUTER_API_ENDPOINT,
     {
       method: 'POST',
@@ -36,7 +36,7 @@ async function callOpenRouter(prompt: string, model: string, apiKey: string, sig
     if (response.status === 401) {
       throw new Error('Invalid OpenRouter API key (401).');
     }
-    const errorText = await response.text().catch(() => '');
+    const errorText = response.text;
     let detail = errorText || `status ${response.status}`;
     try {
       detail = JSON.parse(errorText)?.error?.message || detail;
@@ -46,7 +46,7 @@ async function callOpenRouter(prompt: string, model: string, apiKey: string, sig
     throw new Error(`API request failed (${response.status}): ${detail}`);
   }
 
-  const bodyText = await response.text();
+  const bodyText = response.text;
   if (!bodyText) throw new Error('API returned an empty response body.');
   let data: OpenRouterBody;
   try {

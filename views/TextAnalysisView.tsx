@@ -5,28 +5,32 @@ import { DocumentsIcon } from '../components/icons/DocumentsIcon';
 import { ConceptsIcon } from '../components/icons/ConceptsIcon';
 import { DomainsIcon } from '../components/icons/DomainsIcon';
 import { GraphData } from '../types';
-import { CHUNK_SIZE, CHUNK_OVERLAP } from '../utils/chunking';
+import { TextStats } from '../utils/chunking';
+
+/** Extracted document kept in memory: truncated text plus stats of the full text. */
+export interface DocumentText {
+  text: string;
+  stats: TextStats;
+}
 
 interface TextAnalysisViewProps {
-  /** Last extracted text per document name (in memory only, truncated). */
-  documents: Record<string, string>;
+  /** Last extracted document per name (in memory only; text truncated, stats exact). */
+  documents: Record<string, DocumentText>;
   graph: GraphData;
 }
 
 const TextAnalysisView: React.FC<TextAnalysisViewProps> = ({ documents, graph }) => {
   const names = Object.keys(documents);
-  const text = names.map(n => documents[n]).join('\n\n');
 
   const { words, chars, chunks } = useMemo(() => {
-    const trimmed = text.trim();
-    const step = CHUNK_SIZE - CHUNK_OVERLAP;
-    return {
-      words: trimmed ? trimmed.split(/\s+/).length : 0,
-      chars: text.length,
-      // Same stepping as App's splitIntoChunks, computed arithmetically.
-      chunks: text.length === 0 ? 0 : text.length <= CHUNK_SIZE ? 1 : 1 + Math.ceil((text.length - CHUNK_SIZE) / step),
-    };
-  }, [text]);
+    const total: TextStats = { words: 0, chars: 0, chunks: 0 };
+    for (const doc of Object.values(documents)) {
+      total.words += doc.stats.words;
+      total.chars += doc.stats.chars;
+      total.chunks += doc.stats.chunks;
+    }
+    return total;
+  }, [documents]);
 
   const topNodes = useMemo(() => {
     const withSource = graph.nodes.filter(n => n.sourceText);
@@ -62,7 +66,7 @@ const TextAnalysisView: React.FC<TextAnalysisViewProps> = ({ documents, graph })
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <StatCard title="Words" value={words.toLocaleString()} icon={DocumentsIcon} dense />
         <StatCard title="Characters" value={chars.toLocaleString()} icon={ConceptsIcon} dense />
-        <StatCard title="Estimated chunks" value={chunks} icon={DomainsIcon} dense />
+        <StatCard title="Chunks" value={chunks} icon={DomainsIcon} dense />
       </div>
       <Card>
         <h3 className="font-semibold mb-3">Top domains and example source passages</h3>

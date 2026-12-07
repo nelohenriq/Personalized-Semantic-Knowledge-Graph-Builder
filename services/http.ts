@@ -25,21 +25,33 @@ function withTimeout(signal: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
-/**
- * fetch with a timeout (default 120s) combined with an optional caller signal.
- * Caller abort rejects with the original AbortError; timeout rejects with a plain Error.
- * The timeout covers the headers only if you do not read the body; use `fetchJsonText`
- * style helpers below when the body must be covered too.
- */
-export async function fetchWithTimeout(
+const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
+
+/** Reject with AbortError as soon as `signal` aborts, even if `p` never settles. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e) => { signal.removeEventListener('abort', onAbort); reject(e); }
+    );
+  });
+}
+
+/** Run fetch plus `read` under one timeout/caller-signal scope. */
+async function timedFetch<T>(
   url: string,
-  init: RequestInit = {},
-  signal?: AbortSignal,
-  timeoutMs: number = REQUEST_TIMEOUT_MS
-): Promise<Response> {
+  init: RequestInit,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  read: (response: Response, signal: AbortSignal) => Promise<T>
+): Promise<T> {
   const t = withTimeout(signal, timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: t.signal });
+    const response = await fetch(url, { ...init, signal: t.signal });
+    return await read(response, t.signal);
   } catch (error) {
     if (t.wasTimeout()) {
       throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s.`, { cause: error });
@@ -48,6 +60,50 @@ export async function fetchWithTimeout(
   } finally {
     t.dispose();
   }
+}
+
+/**
+ * fetch with a timeout (default 120s) combined with an optional caller signal.
+ * Caller abort rejects with the original AbortError; timeout rejects with a plain Error.
+ * The timeout covers the headers only. Use `fetchText` when the body must be covered too.
+ */
+export function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  signal?: AbortSignal,
+  timeoutMs: number = REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  return timedFetch(url, init, signal, timeoutMs, async (response) => response);
+}
+
+export interface TextResponse {
+  status: number;
+  ok: boolean;
+  /** Body text. For a non-ok response whose body cannot be read, ''. */
+  text: string;
+}
+
+/**
+ * Like fetchWithTimeout, but the body is read inside the timed section, so a stalled
+ * body still times out and a caller abort interrupts it (rejecting with AbortError).
+ */
+export function fetchText(
+  url: string,
+  init: RequestInit = {},
+  signal?: AbortSignal,
+  timeoutMs: number = REQUEST_TIMEOUT_MS
+): Promise<TextResponse> {
+  return timedFetch(url, init, signal, timeoutMs, async (response, timed) => {
+    let text: string;
+    try {
+      text = await untilAborted(response.text(), timed);
+    } catch (error) {
+      // An unreadable error body is not fatal; the status still says what failed.
+      if (response.ok || timed.aborted) throw error;
+      text = '';
+    }
+    return { status: response.status, ok: response.ok, text };
+  });
 }
 
 /** Strip a ```json fence and parse. */

@@ -1,4 +1,4 @@
-import type { GraphLink, GraphNode } from '../types';
+import type { GraphData, GraphLink, GraphNode } from '../types';
 
 type Endpoint = string | GraphNode;
 
@@ -20,3 +20,19 @@ export const findLinksBetween = (
     const t = idOf(l.target);
     return (s === a && t === b) || (s === b && t === a);
   });
+
+/** Add nodes and links from `next` that `prev` lacks (by node id and linkKey). Returns a new graph. */
+export const mergeGraph = (prev: GraphData, next: GraphData): GraphData => {
+  const nodeIds = new Set(prev.nodes.map((n) => n.id));
+  const newNodes: GraphNode[] = [];
+  for (const n of next.nodes) {
+    if (!nodeIds.has(n.id)) { nodeIds.add(n.id); newNodes.push(n); }
+  }
+  const keys = new Set(prev.links.map(linkKey));
+  const newLinks: GraphLink[] = [];
+  for (const l of next.links) {
+    const k = linkKey(l);
+    if (!keys.has(k)) { keys.add(k); newLinks.push(l); }
+  }
+  return { nodes: [...prev.nodes, ...newNodes], links: [...prev.links, ...newLinks] };
+};

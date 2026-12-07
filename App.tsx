@@ -6,15 +6,15 @@ import UploadView from './views/UploadView';
 import LearningPathsView from './views/LearningPathsView';
 import InsightsView from './views/InsightsView';
 import SettingsView from './views/SettingsView';
-import TextAnalysisView from './views/TextAnalysisView';
 import { GraphData, ApiProvider } from './types';
 import { extractKnowledgeGraphOllama } from './services/ollamaService';
 import { extractKnowledgeGraphOpenRouter } from './services/openrouterService';
 import { extractKnowledgeGraphZai } from './services/zaiService';
 import AIProviderModal from './components/AIProviderModal';
-import { linkKey } from './utils/graph';
-import { CHUNK_SIZE, CHUNK_OVERLAP } from './utils/chunking';
-import { Session, saveSession, loadSession, clearSession, exportSession } from './utils/persistence';
+import TextAnalysisView, { DocumentText } from './views/TextAnalysisView';
+import { linkKey, mergeGraph } from './utils/graph';
+import { splitIntoChunks, computeTextStats } from './utils/chunking';
+import { Session, autosaveSession, loadSession, clearSession, exportSession } from './utils/persistence';
 import { AiSettings, loadSettings, saveSettings } from './utils/settings';
 
 // Heavy view (pulls in d3) is loaded on demand.
@@ -57,17 +57,6 @@ const sleep = (ms: number, signal: AbortSignal) =>
     const onAbort = () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); };
     signal.addEventListener('abort', onAbort, { once: true });
   });
-
-const splitIntoChunks = (text: string): string[] => {
-  const chunks: string[] = [];
-  const step = CHUNK_SIZE - CHUNK_OVERLAP;
-  for (let i = 0; i < text.length; i += step) {
-    chunks.push(text.substring(i, i + CHUNK_SIZE));
-    // Last chunk reached the end: another one would be pure overlap.
-    if (i + CHUNK_SIZE >= text.length) break;
-  }
-  return chunks;
-};
 
 const isTextFile = (file: File): boolean =>
   file.type === 'text/plain' || file.type === 'text/markdown' || /\.(txt|md|markdown)$/i.test(file.name);
@@ -115,7 +104,7 @@ const App: React.FC = () => {
   const [documentNames, setDocumentNames] = useState<string[]>(() => initialSession?.documents ?? []);
   const documentCount = documentNames.length;
   const [knownIds, setKnownIds] = useState<Set<string>>(() => new Set(initialSession?.knownIds ?? []));
-  const [documentTexts, setDocumentTexts] = useState<Record<string, string>>({});
+  const [documentTexts, setDocumentTexts] = useState<Record<string, DocumentText>>({});
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -130,11 +119,21 @@ const App: React.FC = () => {
   useEffect(() => { saveSettings(settings); }, [settings]);
 
   // Debounced autosave of graph, progress and document names. Skipped while extraction streams in.
+  // Empty state is never written and never clears storage; only explicit clear actions do that.
+  const saveFailedRef = useRef(false);
   useEffect(() => {
     if (isLoading) return;
     const t = setTimeout(() => {
-      if (graphData.nodes.length === 0 && knownIds.size === 0 && documentNames.length === 0) clearSession();
-      else saveSession({ version: 1, graph: graphData, knownIds: [...knownIds], documents: documentNames });
+      const result = autosaveSession({ version: 1, graph: graphData, knownIds: [...knownIds], documents: documentNames });
+      if (result === 'failed') {
+        // Warn once per failure streak, not on every debounce.
+        if (!saveFailedRef.current) {
+          saveFailedRef.current = true;
+          setNotice("Could not save: browser storage is full. Export your session from Settings.");
+        }
+      } else if (result === 'saved') {
+        saveFailedRef.current = false;
+      }
     }, 500);
     return () => clearTimeout(t);
   }, [graphData, knownIds, documentNames, isLoading]);
@@ -200,10 +199,8 @@ const App: React.FC = () => {
     setError(null);
     setNotice(null);
     setStatusMessage("Reading and preparing document...");
-    setGraphData({ nodes: [], links: [] }); // Clear previous graph
-    setDocumentNames([]);
-    setKnownIds(new Set());
-    setDocumentTexts({});
+    // The previous graph stays until the first chunk succeeds, so a failed or cancelled
+    // upload never wipes the user's current (and autosaved) session.
 
     let text: string;
     try {
@@ -282,28 +279,25 @@ const App: React.FC = () => {
           continue;
         }
         succeededChunks++;
-        setGraphData(prev => {
-          const existingNodeIds = new Set(prev.nodes.map(n => n.id));
-          const newNodes: GraphData['nodes'] = [];
-          for (const n of newGraphData.nodes) {
-            if (!existingNodeIds.has(n.id)) { existingNodeIds.add(n.id); newNodes.push(n); }
-          }
-          const existingLinkKeys = new Set(prev.links.map(linkKey));
-          const newLinks: GraphData['links'] = [];
-          for (const l of newGraphData.links) {
-            const k = linkKey(l);
-            if (!existingLinkKeys.has(k)) { existingLinkKeys.add(k); newLinks.push(l); }
-          }
-          return { nodes: [...prev.nodes, ...newNodes], links: [...prev.links, ...newLinks] };
-        });
+        if (succeededChunks === 1) {
+          // First success: the new document replaces the previous session.
+          setGraphData(mergeGraph({ nodes: [], links: [] }, newGraphData));
+          setKnownIds(new Set());
+          setDocumentNames([file.name]);
+          setDocumentTexts({
+            [file.name]: { text: text.slice(0, MAX_STORED_TEXT), stats: computeTextStats(text, chunks.length) },
+          });
+        } else {
+          setGraphData(prev => mergeGraph(prev, newGraphData));
+        }
       }
 
-      if (succeededChunks > 0) {
-        setDocumentNames([file.name]);
-        setDocumentTexts({ [file.name]: text.slice(0, MAX_STORED_TEXT) });
-      }
       if (aborted) {
-        setNotice(`Cancelled after ${succeededChunks} of ${chunks.length} chunks. Partial graph kept.`);
+        setNotice(
+          succeededChunks > 0
+            ? `Cancelled after ${succeededChunks} of ${chunks.length} chunks. Partial graph kept.`
+            : "Cancelled. Previous graph kept."
+        );
         setStatusMessage("Processing cancelled.");
         if (succeededChunks > 0) setActiveTab('graph');
       } else if (failedChunks > 0) {
@@ -358,6 +352,7 @@ const App: React.FC = () => {
     setDocumentNames(prev => [...new Set([...prev, ...session.documents])]);
   };
 
+  // Explicit user clear: autosave never clears storage, so remove the saved session here.
   const handleClearSaved = () => {
     clearSession();
     handleClearGraph();
@@ -393,7 +388,7 @@ const App: React.FC = () => {
           isLoading={isLoading}
           statusMessage={statusMessage}
           error={error}
-          onClearGraph={handleClearGraph}
+          onClearGraph={handleClearSaved}
         />;
       case 'search':
         return <SearchView graphData={graphData} settings={settings} />;

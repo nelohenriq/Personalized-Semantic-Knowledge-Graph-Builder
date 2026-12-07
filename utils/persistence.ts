@@ -97,6 +97,15 @@ export const loadSession = (): Session | null => {
   }
 };
 
+/**
+ * Autosave step. An empty session is skipped, never cleared: storage is removed only by an
+ * explicit clear action (clearSession), so a transiently empty state cannot erase saved work.
+ */
+export const autosaveSession = (s: Session): 'skipped' | 'saved' | 'failed' => {
+  if (s.graph.nodes.length === 0 && s.knownIds.length === 0 && s.documents.length === 0) return 'skipped';
+  return saveSession(s) ? 'saved' : 'failed';
+};
+
 export const clearSession = (): void => {
   try { localStorage.removeItem(SESSION_KEY); } catch { /* storage unavailable */ }
 };

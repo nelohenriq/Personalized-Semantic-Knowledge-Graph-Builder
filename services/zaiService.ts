@@ -1,5 +1,5 @@
 import { GraphData, SearchResult } from '../types';
-import { fetchWithTimeout, parseModelJson, toServiceError } from './http';
+import { fetchText, parseModelJson, toServiceError } from './http';
 import { buildExtractionPrompt, buildSearchPrompt } from './prompts';
 import { resolveSearchResult, validateGraphData, validateSearchResponse } from './validate';
 
@@ -7,7 +7,7 @@ const ZAI_API_ENDPOINT = 'https://api.z.ai/api/paas/v4/chat/completions';
 const PROVIDER = 'Z.ai';
 
 async function callZai(prompt: string, model: string, apiKey: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetchWithTimeout(
+  const response = await fetchText(
     ZAI_API_ENDPOINT,
     {
       method: 'POST',
@@ -28,7 +28,7 @@ async function callZai(prompt: string, model: string, apiKey: string, signal?: A
     if (response.status === 401) {
       throw new Error('Invalid Z.ai API key (401).');
     }
-    const errorText = await response.text().catch(() => '');
+    const errorText = response.text;
     if (errorText.includes('余额不足')) {
       throw new Error('Your Z.ai account has an insufficient balance. Recharge it on the Z.ai website.');
     }
@@ -41,7 +41,7 @@ async function callZai(prompt: string, model: string, apiKey: string, signal?: A
     throw new Error(`API request failed: ${detail}`);
   }
 
-  const data = await response.json();
+  const data = JSON.parse(response.text);
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content) {
     throw new Error('API response is missing the expected content field.');

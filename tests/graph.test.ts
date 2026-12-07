@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findLinksBetween, idOf, linkKey } from '../utils/graph';
+import { findLinksBetween, idOf, linkKey, mergeGraph } from '../utils/graph';
 import type { GraphLink, GraphNode } from '../types';
 
 const node = (id: string): GraphNode => ({ id, label: id });
@@ -34,5 +34,25 @@ describe('findLinksBetween', () => {
   });
   it('returns empty when unlinked', () => {
     expect(findLinksBetween(links, 'b', 'c')).toEqual([]);
+  });
+});
+
+describe('mergeGraph', () => {
+  it('replaces when merged into an empty graph and dedups within the input', () => {
+    const next = { nodes: [node('a'), node('a'), node('b')], links: [{ source: 'a', target: 'b', label: 'x' }] };
+    const g = mergeGraph({ nodes: [], links: [] }, next);
+    expect(g.nodes.map((n) => n.id)).toEqual(['a', 'b']);
+    expect(g.links).toHaveLength(1);
+  });
+
+  it('adds only new nodes and links', () => {
+    const prev = { nodes: [node('a')], links: [{ source: 'a', target: 'b', label: 'x' }] };
+    const next = {
+      nodes: [node('a'), node('c')],
+      links: [{ source: 'a', target: 'b', label: 'x' }, { source: 'a', target: 'c', label: 'y' }],
+    };
+    const g = mergeGraph(prev, next);
+    expect(g.nodes.map((n) => n.id)).toEqual(['a', 'c']);
+    expect(g.links.map((l) => l.label)).toEqual(['x', 'y']);
   });
 });

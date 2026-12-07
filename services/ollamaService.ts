@@ -1,5 +1,5 @@
 import { GraphData, SearchResult } from '../types';
-import { fetchWithTimeout, parseModelJson, toServiceError } from './http';
+import { fetchText, parseModelJson, toServiceError } from './http';
 import { buildExtractionPrompt, buildSearchPrompt } from './prompts';
 import { resolveSearchResult, validateGraphData, validateSearchResponse } from './validate';
 
@@ -12,11 +12,11 @@ const PROVIDER = 'Ollama';
  */
 export async function getOllamaModels(signal?: AbortSignal): Promise<string[]> {
   try {
-    const response = await fetchWithTimeout(`${OLLAMA_BASE}/api/tags`, {}, signal);
+    const response = await fetchText(`${OLLAMA_BASE}/api/tags`, {}, signal);
     if (!response.ok) {
       throw new Error(`Ollama server responded with status ${response.status}`);
     }
-    const data = await response.json();
+    const data = JSON.parse(response.text);
     if (!data.models || !Array.isArray(data.models)) {
       throw new Error('Invalid response format from Ollama /api/tags');
     }
@@ -34,7 +34,7 @@ export async function getOllamaModels(signal?: AbortSignal): Promise<string[]> {
 }
 
 async function callOllama(prompt: string, model: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetchWithTimeout(
+  const response = await fetchText(
     OLLAMA_API_ENDPOINT,
     {
       method: 'POST',
@@ -46,7 +46,7 @@ async function callOllama(prompt: string, model: string, signal?: AbortSignal): 
   if (!response.ok) {
     throw new Error(`API request failed with status ${response.status}`);
   }
-  const data = await response.json();
+  const data = JSON.parse(response.text);
   const content = data?.response;
   if (typeof content !== 'string' || !content) {
     throw new Error('API returned an empty response.');
